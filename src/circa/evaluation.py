@@ -75,6 +75,10 @@ class CategoryMetrics(BaseModel):
     predicted: int
     precision: float | None
     recall: float | None
+    # Cases predicted as this category that belong to another one, and cases of this
+    # category predicted as something else.
+    false_positives: int = 0
+    false_negatives: int = 0
 
 
 class Rate(BaseModel):
@@ -227,6 +231,8 @@ def calculate_classification_metrics(results: Sequence[CaseResult]) -> Classific
                 predicted=predicted,
                 precision=hits / predicted if predicted else None,
                 recall=hits / support if support else None,
+                false_positives=predicted - hits,
+                false_negatives=support - hits,
             )
         )
     expected_unknown = [result for result in results if result.expected_category == "unknown"]

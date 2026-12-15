@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+from helpers import incident_records
 from typer.testing import CliRunner
 
 from circa.cli import app
@@ -210,7 +211,7 @@ def test_knowledge_add_accepted_confirmation_writes_pending_incident(tmp_path) -
     result = runner.invoke(app, ["knowledge", "add", str(DRAFT), "--knowledge", str(path)], input="y\n")
 
     assert result.exit_code == 0
-    assert json.loads(path.read_text())[0]["status"] == "pending_review"
+    assert incident_records(path)[0]["status"] == "pending_review"
 
 
 def test_knowledge_commands_exit_nonzero_on_errors(tmp_path) -> None:
@@ -257,7 +258,7 @@ def test_knowledge_supersede_command(tmp_path) -> None:
     )
 
     assert result.exit_code == 0
-    assert {record["id"]: record["status"] for record in json.loads(path.read_text())}[EXAMPLE_ID] == "superseded"
+    assert {record["id"]: record["status"] for record in incident_records(path)}[EXAMPLE_ID] == "superseded"
 
 
 def test_analysis_with_knowledge_matches_verified_incident_and_never_writes(tmp_path) -> None:

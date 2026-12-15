@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.error import URLError
 
+from helpers import incident_records
 from typer.testing import CliRunner
 
 from circa.cli import app
@@ -81,7 +82,7 @@ def test_demo_b_unknown_failure_drafts_a_pending_review_hypothesis_with_ollama(t
         )
 
     assert report["outcome"] == "new_diagnosis" and report["llm_called"] is True
-    [draft] = json.loads(knowledge.read_text())
+    [draft] = incident_records(knowledge)
     assert draft["status"] == "pending_review"
     assert draft["fix"]["validation_status"] == "unvalidated"  # an AI diagnosis is never verified on its own
 

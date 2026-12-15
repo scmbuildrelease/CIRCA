@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError, URLError
 
 import pytest
+from helpers import incident_records
 from typer.testing import CliRunner
 
 from circa.cli import app
@@ -80,7 +81,7 @@ def _drafted(tmp_path: Path, *extra: str) -> tuple[Path, str]:
     path = tmp_path / "team.json"
     result = _invoke(FakeProvider(_diagnosis()), str(UNKNOWN_LOG), "--knowledge", str(path), *extra)
     assert result.exit_code == 0, result.output
-    return path, json.loads(path.read_text())[0]["id"]
+    return path, incident_records(path)[0]["id"]
 
 
 def test_strong_verified_match_returns_the_fix_without_calling_the_llm(tmp_path: Path) -> None:
@@ -108,7 +109,7 @@ def test_unknown_failure_calls_the_llm_once_and_saves_a_pending_draft(tmp_path: 
     assert result.exit_code == 0, result.output
     assert len(provider.prompts) == 1
     assert "Starting firmware packaging stage" not in provider.prompts[0]  # only extracted lines are sent
-    [draft] = json.loads(path.read_text())
+    [draft] = incident_records(path)
     assert draft["status"] == "pending_review"
     assert draft["synthetic"] is False
     assert draft["fix"]["validation_status"] == "unvalidated"
@@ -189,7 +190,7 @@ def test_draft_review_show_edit_reject_and_list(tmp_path: Path) -> None:
     assert "Fix validation: unvalidated" in shown.output
     assert "status" not in json.loads(exported.output)
     assert updated.exit_code == 0 and rejected.exit_code == 0
-    [record] = json.loads(path.read_text())
+    [record] = incident_records(path)
     assert record["status"] == "rejected"
     assert record["root_cause"] == edited["root_cause"]
     assert draft_id not in relisted.output
@@ -213,13 +214,13 @@ def test_approval_never_validates_a_fix_without_reviewer_evidence(tmp_path: Path
     refused = runner.invoke(app, verify)
     assert refused.exit_code == 1
     assert "validation_status 'validated'" in refused.output
-    assert json.loads(path.read_text())[0]["status"] == "pending_review"
+    assert incident_records(path)[0]["status"] == "pending_review"
 
     evidence = ["--validation-method", "repeated_runs_passed", "--validation-evidence", "5 consecutive runs passed"]
     approved = runner.invoke(app, [*verify, *evidence])
 
     assert approved.exit_code == 0, approved.output
-    [record] = json.loads(path.read_text())
+    [record] = incident_records(path)
     assert record["status"] == "verified"
     assert record["fix"]["validation_evidence"] == "5 consecutive runs passed"
 
@@ -244,7 +245,7 @@ def test_synthetic_approval_keeps_the_fix_unvalidated_and_is_reused(tmp_path: Pa
     result = _invoke(provider, str(UNKNOWN_LOG), "--knowledge", str(path), "--json")
 
     payload = json.loads(result.output)
-    assert json.loads(path.read_text())[0]["fix"]["validation_status"] == "unvalidated"
+    assert incident_records(path)[0]["fix"]["validation_status"] == "unvalidated"
     assert payload["outcome"] == "existing_record"
     assert payload["matched_incident"]["status"] == "verified"
     assert provider.prompts == []
@@ -291,7 +292,7 @@ def test_concurrent_modification_is_refused(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert "changed since it was read" in result.output
-    assert len(json.loads(path.read_text())) == 1
+    assert len(incident_records(path)) == 1
 
 
 def test_secrets_are_neither_sent_nor_persisted(tmp_path: Path) -> None:
@@ -355,7 +356,7 @@ def test_string_list_fields_from_ollama_flow_through_to_a_pending_draft(tmp_path
         result = runner.invoke(app, ["investigate-log", str(UNKNOWN_LOG), "--knowledge", str(path)])
 
     assert result.exit_code == 0, result.output
-    [draft] = json.loads(path.read_text())
+    [draft] = incident_records(path)
     assert draft["status"] == "pending_review"
     assert draft["fix"]["validation_status"] == "unvalidated"
     assert draft["draft_origin"]["missing_evidence"] == []
@@ -528,7 +529,7 @@ def test_lifecycle_from_unknown_failure_to_reused_verified_knowledge(tmp_path: P
     # 1–2. Unknown failure: one LLM call creates a pending_review draft.
     first = FakeProvider(_diagnosis())
     assert _invoke(first, str(UNKNOWN_LOG), *knowledge).exit_code == 0
-    [draft] = json.loads(path.read_text())
+    [draft] = incident_records(path)
     assert len(first.prompts) == 1 and draft["status"] == "pending_review"
 
     # 3. Pending drafts are never matched by analysis.
@@ -634,14 +635,14 @@ def _verify(path: Path, incident_id: str, *extra: str):
 
 def test_llm_category_must_be_confirmed_or_corrected_at_approval(tmp_path: Path) -> None:
     path, draft_id = _drafted(tmp_path, "--synthetic")
-    assert json.loads(path.read_text())[0]["draft_origin"]["category_source"] == "llm"
+    assert incident_records(path)[0]["draft_origin"]["category_source"] == "llm"
 
     unconfirmed = _verify(path, draft_id)
     assert unconfirmed.exit_code == 1 and "suggested by the LLM" in unconfirmed.output
-    assert json.loads(path.read_text())[0]["status"] == "pending_review"
+    assert incident_records(path)[0]["status"] == "pending_review"
 
     corrected = _verify(path, draft_id, "--category", "software")
-    [record] = json.loads(path.read_text())
+    [record] = incident_records(path)
     assert corrected.exit_code == 0
     assert (record["status"], record["category"]) == ("verified", "software")
     assert record["draft_origin"]["category_source"] == "reviewer"
@@ -654,7 +655,7 @@ def test_invalid_reviewer_category_is_rejected(tmp_path: Path) -> None:
     result = _verify(path, draft_id, "--category", "cosmic-rays")
 
     assert result.exit_code == 1 and "category" in result.output
-    assert json.loads(path.read_text())[0]["status"] == "pending_review"
+    assert incident_records(path)[0]["status"] == "pending_review"
 
 
 def test_editing_the_category_records_reviewer_provenance_and_cannot_forge_it(tmp_path: Path) -> None:
@@ -667,12 +668,12 @@ def test_editing_the_category_records_reviewer_provenance_and_cannot_forge_it(tm
     draft["draft_origin"]["category_source"] = "deterministic"
     edited.write_text(json.dumps(draft))
     assert runner.invoke(app, ["knowledge", "update", str(edited), "--knowledge", str(path), "--yes"]).exit_code == 0
-    assert json.loads(path.read_text())[0]["draft_origin"]["category_source"] == "llm"
+    assert incident_records(path)[0]["draft_origin"]["category_source"] == "llm"
 
     # Changing the category is a reviewer decision.
     edited.write_text(json.dumps(draft | {"category": "software"}))
     assert runner.invoke(app, ["knowledge", "update", str(edited), "--knowledge", str(path), "--yes"]).exit_code == 0
-    assert json.loads(path.read_text())[0]["draft_origin"]["category_source"] == "reviewer"
+    assert incident_records(path)[0]["draft_origin"]["category_source"] == "reviewer"
     assert _verify(path, draft_id).exit_code == 0
 
 
@@ -898,7 +899,7 @@ def test_run_id_with_repo_and_new_draft_records_the_run_url(tmp_path: Path) -> N
         )
 
     assert result.exit_code == 0, result.output
-    [draft] = json.loads(path.read_text())
+    [draft] = incident_records(path)
     assert draft["status"] == "pending_review"
     assert draft["draft_origin"]["source_log"] == GH_RUN_URL
 
@@ -1067,10 +1068,21 @@ def test_repository_url_with_matching_repo_url_is_not_a_conflict(monkeypatch) ->
     assert invalid.exit_code == 1 and "OWNER/REPO" in invalid.output
 
 
+def test_invalid_utf8_bytes_are_replaced_and_reported(tmp_path: Path) -> None:
+    log = tmp_path / "mixed.log"
+    log.write_bytes(b"ERROR: disk full \xff\xfe on /dev/sda1\n")
+
+    result = _invoke(None, str(log))
+
+    assert result.exit_code == 0, result.output
+    assert "not valid UTF-8" in result.stderr
+    assert "ERROR: disk full" in result.stdout
+
+
 def test_selection_and_local_read_errors_exit_cleanly(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr("circa.cli._interactive", lambda: True)
     binary_log = tmp_path / "binary.log"
-    binary_log.write_bytes(b"ERROR: disk full \xff\xfe on /dev/sda1\n")
+    binary_log.write_bytes(b"\x7fELF\x02\x01\x01" + b"\x00" * 200 + b"ERROR: disk full\n")
     no_runs = subprocess.CompletedProcess(args=[], returncode=0, stdout="[]", stderr="")
 
     with patch("circa.github_runs.subprocess.run") as gh:
@@ -1085,7 +1097,7 @@ def test_selection_and_local_read_errors_exit_cleanly(tmp_path: Path, monkeypatc
 
     assert bad_repo.exit_code == 1 and "OWNER/REPO" in bad_repo.output
     assert empty.exit_code == 1 and "no failed workflow runs were found" in empty.output
-    assert unreadable.exit_code == 1 and "utf-8" in unreadable.output
+    assert unreadable.exit_code == 1 and "binary file" in unreadable.output
     assert all(
         result.exception is None or isinstance(result.exception, SystemExit) for result in (bad_repo, empty, unreadable)
     )

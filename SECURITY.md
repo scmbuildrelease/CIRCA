@@ -2,7 +2,9 @@
 
 ## Supported versions
 
-Security fixes are made on the latest release and on `main`.
+Security fixes are made on the latest 1.x release and on `main`. Releases
+before 1.0.0 no longer receive fixes; upgrade to 1.x (see the upgrade notes in
+[CHANGELOG.md](CHANGELOG.md)).
 
 ## Reporting a vulnerability
 
@@ -25,7 +27,7 @@ token CIRCA never reads.
 Recognized credential values are replaced with `[REDACTED]` before any
 processing. Extraction, analysis, fingerprints, historical matching, LLM
 prompts, drafts, and terminal and JSON output all use the redacted text. See
-[Secrets redaction](README.md#secrets-redaction) for the patterns that are
+[Secrets redaction](docs/ARCHITECTURE.md#secrets-redaction) for the patterns that are
 recognized and the ones that are deliberately left alone.
 
 Redaction is best-effort, not complete secret detection. It does not find:
@@ -37,6 +39,24 @@ Redaction is best-effort, not complete secret detection. It does not find:
 
 Review logs before sharing them, keep Gitleaks (or a similar scanner) in CI, and
 rotate any credential that appears in a CI log, whether or not CIRCA redacted it.
+
+### Untrusted input
+
+CI logs, JUnit reports, and model output are treated as untrusted:
+
+- JUnit XML is parsed with every `DOCTYPE` and entity declaration refused, so
+  entity expansion and external entities (XXE) cannot occur; reports over
+  20 MiB are not read.
+- Binary files are refused, logs over 50 MiB are read from their end, and
+  undecodable bytes are replaced.
+- Terminal output drops escape sequences and control characters; Markdown
+  reports escape Markdown and HTML and keep log text inside fenced code blocks.
+- A suggestion from the local LLM that contains a destructive command or would
+  weaken a safeguard is never stored, and CIRCA never runs any suggested
+  command. Text in a log cannot change the deterministic category or mark
+  anything verified.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#4-untrusted-input) for details.
 
 ### Fail-closed behavior
 
@@ -63,8 +83,11 @@ it in version control so every change goes through a pull request.
 - Errors name the record and field, such as
   `record 2: ... in evidence[1]; replace each credential with [REDACTED]`. They
   never print the value.
-- `circa analyze` and `circa analyze-log` never write the file;
-  `investigate-log` only adds `pending_review` drafts.
+- `circa analyze`, `analyze-log`, `analyze-junit`, and `compare` never write
+  the file; `investigate-log` only adds `pending_review` drafts.
+- Writes are atomic and refuse if the file changed since it was read.
+  `circa knowledge migrate` keeps a byte-exact backup and restores the original
+  if the migrated file does not read back identically.
 
 ### Repairing a knowledge file
 
@@ -95,6 +118,7 @@ Reports about the following are welcome:
 
 - credential leaks in output, drafts, or prompts;
 - bypasses of fail-closed redaction or knowledge validation;
+- XML parsing issues in JUnit report handling;
 - command or path injection;
 - unsafe terminal output.
 

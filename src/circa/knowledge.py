@@ -55,7 +55,9 @@ _STOPWORDS = frozenset(
 def load_incidents(path: str | Path) -> list[HistoricalIncident]:
     """Load and validate historical incidents from a local JSON file."""
 
-    records = json.loads(Path(path).read_text(encoding="utf-8"))
+    document = json.loads(Path(path).read_text(encoding="utf-8"))
+    # A versioned knowledge object ({"schema_version": N, "incidents": [...]}) or a bare list.
+    records = document.get("incidents", []) if isinstance(document, dict) else document
     return [HistoricalIncident.model_validate(record) for record in records]
 
 

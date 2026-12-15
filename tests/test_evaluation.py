@@ -57,6 +57,7 @@ def test_metrics_state_counts_and_denominators() -> None:
     assert metrics.llm_asked_when_correct == 1
     hardware = next(row for row in metrics.per_category if row.category == "hardware")
     assert (hardware.support, hardware.predicted, hardware.precision, hardware.recall) == (2, 2, 0.5, 0.5)
+    assert (hardware.false_positives, hardware.false_negatives) == (1, 1)
     infrastructure = next(row for row in metrics.per_category if row.category == "infrastructure")
     assert infrastructure.precision is None and infrastructure.recall is None
     assert metrics.confusion["unknown"]["network"] == 1

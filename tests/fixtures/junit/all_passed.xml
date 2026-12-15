@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="3">
+  <testcase classname="tests.test_parser" name="test_parses_header" />
+  <testcase classname="tests.test_parser" name="test_parses_footer" />
+  <testcase classname="tests.test_client" name="test_fetch" />
+</testsuite>

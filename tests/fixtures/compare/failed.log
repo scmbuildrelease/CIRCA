@@ -1,0 +1,7 @@
+2026-12-02T08:00:01Z Current runner version: '2.321.0'
+2026-12-02T08:00:01Z Image: ubuntu-22.04
+2026-12-02T08:00:01Z Version: 20241201.1.0
+2026-12-02T08:00:05Z Python 3.12.7
+2026-12-02T08:00:20Z Successfully installed numpy-2.1.0 requests-2.32.3 urllib3-2.2.3
+2026-12-02T08:01:02Z FAILED tests/test_stats.py::test_mean_dtype - AssertionError: assert dtype('float32') == dtype('float64')
+2026-12-02T08:01:10Z ======================== 1 failed, 211 passed in 47.95s ========================

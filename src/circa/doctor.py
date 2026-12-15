@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from .github_runs import GitHubRunError, check_github_login, detect_repository
-from .knowledge_store import KnowledgeError, load_knowledge
+from .knowledge_store import KNOWLEDGE_SCHEMA_VERSION, KnowledgeError, load_knowledge
 from .llm import OllamaProvider
 
 Status = Literal["ok", "optional", "error"]
@@ -50,16 +50,22 @@ def knowledge_check(path: Path | None) -> Check:
             "Knowledge file", "optional", f"{path} does not exist yet (create it: circa init --knowledge {path})"
         )
     try:
-        incidents = load_knowledge(path).incidents
+        current = load_knowledge(path)
     except KnowledgeError as error:
         return Check("Knowledge file", "error", str(error))
+    incidents = current.incidents
     counts = {
         status: sum(incident.status == status for incident in incidents) for status in ("verified", "pending_review")
     }
     return Check(
         "Knowledge file",
         "ok",
-        f"{path}: valid; {counts['verified']} verified, {counts['pending_review']} pending_review",
+        f"{path}: valid; {counts['verified']} verified, {counts['pending_review']} pending_review"
+        + (
+            f"; legacy format (upgrade: circa knowledge migrate --knowledge {path})"
+            if current.schema_version < KNOWLEDGE_SCHEMA_VERSION
+            else ""
+        ),
     )
 
 

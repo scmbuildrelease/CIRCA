@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.CacheTest" tests="2" failures="1" errors="0" skipped="0">
+  <testcase name="evictsOldest" classname="com.example.CacheTest" time="0.004"/>
+  <testcase name="loadsFromDisk" classname="com.example.CacheTest" time="0.120">
+    <failure message="java.io.IOException: No space left on device" type="java.io.IOException">java.io.IOException: No space left on device
+	at com.example.DiskCache.write(DiskCache.java:88)
+	at com.example.CacheTest.loadsFromDisk(CacheTest.java:41)</failure>
+  </testcase>
+</testsuite>

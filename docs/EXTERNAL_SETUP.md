@@ -2,13 +2,13 @@
 
 This document lists the accounts, services and repository settings outside the
 source tree that a maintainer needs to develop and publish CIRCA. It describes
-the 0.3.0 release (2026-11-03). Observations about accounts and environments
+the 1.0.0 release (prepared 2026-12-13). Observations about accounts and environments
 were made on 2026-11-02 unless stated otherwise. Repository rulesets and
 environment protection (§5, §6, §12) were re-read on 2026-11-13.
 
-It does not repeat the README. Using CIRCA, installing it, setting up the GitHub
-CLI and Ollama, running the CI checks locally and enforcing them before merge
-are covered there.
+It does not repeat the README or the user guide. Using CIRCA, installing it,
+setting up the GitHub CLI and Ollama are covered there; running the CI checks
+locally and enforcing them before merge are in [RELEASE_PROCESS.md](RELEASE_PROCESS.md).
 
 ## 1. Overview
 
@@ -28,9 +28,9 @@ tokens instead of PyPI API tokens.
 
 | Topic                                                 | Where                                                                           |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------- |
-| Install, requirements, `gh auth login`                | README §4–5                                                                     |
-| Ollama install, `CIRCA_LLM_MODEL`, `CIRCA_OLLAMA_URL` | README §10                                                                      |
-| CI checks, local reproduction, branch rulesets        | README "CI quality gate"                                                        |
+| Install, requirements, `gh auth login`                | README "Installation"; USER_GUIDE.md §1                                         |
+| Ollama install, `CIRCA_LLM_MODEL`, `CIRCA_OLLAMA_URL` | USER_GUIDE.md §8                                                                |
+| CI checks, local reproduction, branch rulesets        | RELEASE_PROCESS.md §1                                                           |
 | Contribution rules                                    | `CONTRIBUTING.md`                                                               |
 | Vulnerability reporting, knowledge-file handling      | `SECURITY.md`                                                                   |
 | Release notes                                         | `CHANGELOG.md`                                                                  |
@@ -90,7 +90,7 @@ list, and were created on 2026-11-03, after the 0.3.0 upload:
   force pushes, and requires a pull request to change `main`, with 0 required
   approvals. Direct pushes to `main` are therefore rejected. It does **not**
   require status checks, so a pull request can be merged while `ci.yml` checks
-  fail. README "Enforcing the gate before merge" explains how to add them.
+  fail. RELEASE_PROCESS.md "Enforcing the gate before merge" explains how to add them.
 - **`protect-release-tags`** (tag ruleset, `refs/tags/v*`). Blocks deleting or
   moving (updating) a `v*` tag. It does not restrict creating one, so anyone
   with write access can still push a new `v*` tag and start a release run
@@ -222,17 +222,17 @@ the CI quality gates; those come from `ci.yml` on the tagged commit.
 3. **CI.** Merge only when every `ci.yml` check passes on `main`.
 4. **Tag.** Tag the merged commit and push the tag:
    ```bash
-   git tag -a v0.3.1 -m "CIRCA v0.3.1"   # must equal "v" + project.version
-   git push origin v0.3.1
+   git tag -a v1.0.1 -m "CIRCA v1.0.1"   # must equal "v" + project.version
+   git push origin v1.0.1
    ```
    PyPI never accepts the same version twice, so a mistake needs a new version.
 5. **Actions → Publish → Run workflow.**
-6. Under **Use workflow from**, choose **Tags → v0.3.1**, not a branch.
+6. Under **Use workflow from**, choose **Tags → v1.0.1**, not a branch.
 7. Choose **index: testpypi** and run it.
 8. **Verify** the TestPyPI release in a fresh virtual environment:
    ```bash
    python -m pip install --index-url https://test.pypi.org/simple/ \
-     --extra-index-url https://pypi.org/simple/ "circa-ci==0.3.1"
+     --extra-index-url https://pypi.org/simple/ "circa-ci==1.0.1"
    circa --version
    ```
    The extra index supplies Pydantic and Typer, which TestPyPI may not have.
@@ -250,7 +250,7 @@ files are not guaranteed to be byte-identical to the TestPyPI ones.
 | `ci.yml`      | every branch push, pull requests, manual | quality gates: format, lint, tests, types, security, workflow audit, package smoke test | none (read-only token)  |
 | `publish.yml` | manual only, on a `v*` tag               | build, check and upload a release                                                       | OIDC, `id-token: write` |
 
-The individual CI checks are listed in README "CI quality gate". CI only
+The individual CI checks are listed in RELEASE_PROCESS.md §1. CI only
 reports; it never publishes, tags or commits. Publishing never runs on its own.
 
 All jobs run on GitHub-hosted `ubuntu-latest` runners. External downloads at
@@ -273,7 +273,7 @@ whose SHA-256 checksums are verified. There are no self-hosted runners.
 
 ### Local model notes
 
-The README covers installing Ollama. For maintainers:
+USER_GUIDE.md §8 covers installing Ollama. For maintainers:
 
 - **Local only.** CIRCA calls the Ollama HTTP API on your machine
   (`GET /api/tags` for `doctor`; `POST /api/generate` for diagnoses;
@@ -281,7 +281,7 @@ The README covers installing Ollama. For maintainers:
   If you set `CIRCA_OLLAMA_URL` to another host, the extracted failure lines are
   sent there, so use only hosts you control.
 - **Default model:** `llama3.2` (`src/circa/llm.py`). **Qwen 2.5 1.5B** is a
-  smaller alternative that the README shows:
+  smaller alternative that the user guide shows:
   `ollama pull qwen2.5:1.5b`, then `export CIRCA_LLM_MODEL=qwen2.5:1.5b`.
 - **Embeddings** for `circa benchmark` and `analyze --semantic-retrieve` use
   `nomic-embed-text` (`CIRCA_EMBEDDING_MODEL`). Without it, semantic metrics are
@@ -297,7 +297,7 @@ The README covers installing Ollama. For maintainers:
   codes offline. Remove collaborators and project owners who no longer
   maintain CIRCA.
 - **`gh` login.** CIRCA uses the maintainer's existing GitHub CLI session and
-  never reads or prints its token (README §5). It needs only read access to
+  never reads or prints its token (USER_GUIDE.md §1). It needs only read access to
   Actions logs.
 - **Real CI logs.** Preserve only sanitized excerpts under `evaluation/logs/`
   with `evaluation/preserve.py`, and review each one for credentials, internal
@@ -326,7 +326,7 @@ reviewer were re-read on 2026-11-13.
 | TestPyPI Trusted Publisher                                | EXTERNAL CONFIGURATION NEEDS VERIFICATION | same as PyPI                                                     |
 | PyPI and TestPyPI project ownership and 2FA               | EXTERNAL CONFIGURATION NEEDS VERIFICATION | `circa-ci` 0.2.2 exists on both; check owners (§4)               |
 | Ruleset for `main` (`protect-main`)                       | CONFIGURED IN SETTINGS                    | no deletion or force push; pull request, 0 approvals (§5)        |
-| Required status checks before merge                       | NOT CONFIGURED                            | README "Enforcing the gate before merge"                         |
+| Required status checks before merge                       | NOT CONFIGURED                            | RELEASE_PROCESS.md "Enforcing the gate before merge"             |
 | Tag ruleset for `v*` (`protect-release-tags`)             | CONFIGURED IN SETTINGS                    | no deletion or update; creation not restricted (§5)              |
 | Repository and environment secrets                        | CONFIGURED IN SOURCE (none needed)        | 0 secrets, 0 variables                                           |
 | Ollama and a local model                                  | OPTIONAL                                  | only for LLM drafts and semantic retrieval                       |
