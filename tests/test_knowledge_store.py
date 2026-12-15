@@ -411,7 +411,10 @@ def test_serialization_is_stable_and_round_trips(tmp_path: Path) -> None:
     path = _saved(tmp_path / "team.json", _draft("team-b", evidence=["b"]), _draft("team-a", evidence=["a"]))
     incidents = load_knowledge(path).incidents
 
-    assert [record["id"] for record in json.loads(path.read_text(encoding="utf-8"))] == ["team-a", "team-b"]
+    assert [record["id"] for record in json.loads(path.read_text(encoding="utf-8"))["incidents"]] == [
+        "team-a",
+        "team-b",
+    ]
     assert serialize_incidents(reversed(incidents)) == path.read_text(encoding="utf-8")
     assert "superseded_by" not in path.read_text(encoding="utf-8")
 

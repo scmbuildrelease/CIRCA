@@ -6,15 +6,15 @@ build-backend = "hatchling.build"
 [project]
 # "circa" on PyPI is an unrelated project; the command and import name stay "circa".
 name = "circa-ci"
-version = "0.3.0"
+version = "1.0.0"
 description = "Continuous Integration Root Cause Analyzer"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-keywords = ["ci", "continuous-integration", "root-cause-analysis", "github-actions", "logs"]
+keywords = ["ci", "continuous-integration", "root-cause-analysis", "github-actions", "logs", "junit"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
@@ -23,6 +23,8 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Build Tools",
     "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+    "Typing :: Typed",
 ]
 dependencies = [
     "pydantic>=2.0",

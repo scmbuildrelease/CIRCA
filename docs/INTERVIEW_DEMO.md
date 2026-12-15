@@ -161,7 +161,7 @@ temporary directory can be deleted by hand or left for the system to clean up.
 
 ## Ollama setup (demo B)
 
-[README §10](../README.md#10-optional-local-llm-setup-with-ollama) covers
+[User guide §8](USER_GUIDE.md#8-optional-local-llm-with-ollama) covers
 installing Ollama. For the demo:
 
 ```bash

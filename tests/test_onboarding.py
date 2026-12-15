@@ -453,7 +453,7 @@ def test_init_creates_an_empty_knowledge_file_and_is_safe_to_rerun(tmp_path: Pat
 
     assert first.exit_code == 0, first.output
     assert "Created an empty knowledge file: team/incidents.json" in first.stdout
-    assert json.loads(created) == []
+    assert json.loads(created) == {"schema_version": 1, "incidents": []}
     assert second.exit_code == 0 and "it was not changed" in second.stdout
     assert (tmp_path / "team" / "incidents.json").read_bytes() == created
     assert "circa runs\n" in first.stdout  # the repository was detected, so no OWNER/REPO placeholder

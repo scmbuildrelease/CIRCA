@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites name="pytest tests">
+  <testsuite name="pytest" errors="1" failures="1" skipped="1" tests="4" time="0.42" hostname="ci-linux-17">
+    <testcase classname="tests.test_parser" name="test_parses_header" time="0.01" />
+    <testcase classname="tests.test_parser" name="test_parses_footer" file="tests/test_parser.py" line="27" time="0.02">
+      <failure message="AssertionError: assert 'v2' == 'v1'" type="AssertionError">def test_parses_footer():
+&gt;       assert parse_footer(SAMPLE) == "v1"
+E       AssertionError: assert 'v2' == 'v1'
+
+tests/test_parser.py:27: AssertionError</failure>
+    </testcase>
+    <testcase classname="tests.test_client" name="test_fetch" time="0.30">
+      <error message="ConnectionRefusedError: [Errno 111] Connection refused" type="ConnectionRefusedError">tests/test_client.py:14: in test_fetch
+    client.fetch("http://127.0.0.1:8080/health")
+E   ConnectionRefusedError: [Errno 111] Connection refused</error>
+    </testcase>
+    <testcase classname="tests.test_client" name="test_slow" time="0.00">
+      <skipped message="slow" type="pytest.skip" />
+    </testcase>
+  </testsuite>
+</testsuites>

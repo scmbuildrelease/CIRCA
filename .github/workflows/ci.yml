@@ -252,4 +252,8 @@ jobs:
           "$circa" init --knowledge "$RUNNER_TEMP/smoke/team.json"
           "$circa" analyze "$GITHUB_WORKSPACE/examples/hardware_failure.json"
           "$circa" analyze-log "$GITHUB_WORKSPACE/examples/demo_disk_full.log"
+          "$circa" analyze-log "$GITHUB_WORKSPACE/examples/demo_disk_full.log" --report markdown
+          "$circa" analyze-junit "$GITHUB_WORKSPACE/tests/fixtures/junit/pytest_failure.xml" --json
+          "$circa" compare "$GITHUB_WORKSPACE/tests/fixtures/compare/failed.log" "$GITHUB_WORKSPACE/tests/fixtures/compare/passing.log"
+          "$circa" knowledge validate "$RUNNER_TEMP/smoke/team.json"
           "$circa" benchmark --top-k 3

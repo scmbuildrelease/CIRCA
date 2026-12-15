@@ -90,10 +90,12 @@ These come from [AGENTS.md](AGENTS.md); please follow them in every change.
   agreed on.
 - Describe what changed and why, and how you tested it. Include `circa evaluate`
   or `circa benchmark` differences if analysis behavior changed.
-- Keep CLI and JSON output backward compatible unless the change is the point of
-  the pull request; call out any change explicitly.
-- Update `README.md` and `CHANGELOG.md` (under the unreleased version) when user
-  visible behavior changes.
+- Keep the CLI, JSON output, and knowledge file within the 1.x compatibility
+  guarantees ([docs/KNOWLEDGE_FILE.md](docs/KNOWLEDGE_FILE.md#5-compatibility-guarantees-1x));
+  call out any change explicitly.
+- Update the documentation (`README.md` and the guides in `docs/`) and
+  `CHANGELOG.md` (under the unreleased version) when user visible behavior
+  changes. Documentation describes only what is implemented.
 - All CI checks must pass before merging.
 
 By contributing, you agree that your contribution is licensed under the

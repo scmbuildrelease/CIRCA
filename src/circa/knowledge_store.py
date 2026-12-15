@@ -10,8 +10,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -23,6 +25,13 @@ from .fingerprint import dedup_fingerprint
 from .knowledge import find_similar_incident_matches, load_incidents
 from .models import CIFailure, HistoricalIncident, IncidentFix, KeywordIncidentMatch
 from .resources import data_path
+
+# Version of the team knowledge file format. Version 1 is an object
+# {"schema_version": 1, "incidents": [...]}; a bare JSON list is the legacy format
+# (schema version 0) written by CIRCA 0.x, still read and written unchanged.
+KNOWLEDGE_SCHEMA_VERSION = 1
+LEGACY_SCHEMA_VERSION = 0
+_SCHEMA_KEYS = frozenset({"schema_version", "incidents"})
 
 # Keyword-overlap score (see knowledge._score) at or above which an incident is
 # reported as a near duplicate. Several shared distinctive terms are required.
@@ -46,6 +55,8 @@ class KnowledgeFile:
     path: Path
     incidents: list[HistoricalIncident]
     digest: str | None  # ``None`` when the file does not exist yet.
+    # The format the file was read in, kept when it is written; a new file uses the current one.
+    schema_version: int = KNOWLEDGE_SCHEMA_VERSION
 
 
 def _today() -> date:
@@ -89,8 +100,38 @@ def check_incidents(incidents: Iterable[HistoricalIncident]) -> None:
         raise KnowledgeError("; ".join(errors))
 
 
+def knowledge_records(document: object, source: str | Path) -> tuple[int, list[object]]:
+    """Return the schema version and incident records of a parsed knowledge document.
+
+    A bare list is the legacy format (version 0). A newer version than this CIRCA knows is
+    refused rather than guessed at, so an older CIRCA can never drop fields it does not know.
+    """
+
+    if isinstance(document, list):
+        return LEGACY_SCHEMA_VERSION, document
+    if not isinstance(document, dict) or "schema_version" not in document:
+        raise KnowledgeError(
+            f"{source} must contain a JSON list of incidents or an object with 'schema_version' and 'incidents'"
+        )
+    version = document["schema_version"]
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise KnowledgeError(f"{source}: 'schema_version' must be a positive integer")
+    if version > KNOWLEDGE_SCHEMA_VERSION:
+        raise KnowledgeError(
+            f"{source} uses knowledge schema version {version}, but this CIRCA supports up to "
+            f"{KNOWLEDGE_SCHEMA_VERSION}; upgrade CIRCA to read it (the file was not changed)"
+        )
+    unknown = sorted(set(document) - _SCHEMA_KEYS)
+    if unknown:
+        raise KnowledgeError(f"{source}: unknown top-level field(s): {', '.join(unknown)}")
+    records = document.get("incidents")
+    if not isinstance(records, list):
+        raise KnowledgeError(f"{source}: 'incidents' must be a JSON list")
+    return version, records
+
+
 def load_knowledge(path: str | Path, *, must_exist: bool = True) -> KnowledgeFile:
-    """Load and fully validate a team knowledge file."""
+    """Load and fully validate a team knowledge file in the current or the legacy format."""
 
     source = Path(path)
     if not source.exists():
@@ -100,13 +141,17 @@ def load_knowledge(path: str | Path, *, must_exist: bool = True) -> KnowledgeFil
                 f"create it with 'circa init --knowledge {source}' or pass the correct --knowledge PATH"
             )
         return KnowledgeFile(source, [], None)
-    data = source.read_bytes()
+    if not source.is_file():
+        raise KnowledgeError(f"{source} is not a regular file")
     try:
-        records = json.loads(data.decode("utf-8"))
+        data = source.read_bytes()
+    except OSError as error:
+        raise KnowledgeError(f"could not read {source}: {error.strerror or error}") from error
+    try:
+        document = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise KnowledgeError(f"{source} is not valid UTF-8 JSON: {error}") from error
-    if not isinstance(records, list):
-        raise KnowledgeError(f"{source} must contain a JSON list of incidents")
+    version, records = knowledge_records(document, source)
     incidents: list[HistoricalIncident] = []
     for index, record in enumerate(records):
         # The model defaults status to "verified" for packaged data; team records
@@ -118,7 +163,7 @@ def load_knowledge(path: str | Path, *, must_exist: bool = True) -> KnowledgeFil
         except ValidationError as error:
             raise KnowledgeError(f"{source} record {index}: {validation_message(error)}") from error
     check_incidents(incidents)
-    return KnowledgeFile(source, incidents, _digest(data))
+    return KnowledgeFile(source, incidents, _digest(data), version)
 
 
 def load_analysis_incidents(knowledge_path: str | Path | None = None) -> list[HistoricalIncident]:
@@ -300,29 +345,116 @@ def _replace(knowledge: KnowledgeFile, incident: HistoricalIncident) -> list[His
     return [incident if other.id == incident.id else other for other in knowledge.incidents]
 
 
-def serialize_incidents(incidents: Iterable[HistoricalIncident]) -> str:
-    """Return stable JSON: incidents sorted by ID, unset optional fields omitted."""
+def serialize_incidents(incidents: Iterable[HistoricalIncident], schema_version: int = KNOWLEDGE_SCHEMA_VERSION) -> str:
+    """Return stable JSON: incidents sorted by ID, unset optional fields omitted.
+
+    ``schema_version`` 0 writes the legacy bare list, so a 0.x file stays readable by 0.x.
+    """
 
     records = [incident.model_dump(mode="json", exclude_none=True) for incident in incidents]
-    return json.dumps(sorted(records, key=lambda record: record["id"]), indent=2, ensure_ascii=False) + "\n"
+    ordered = sorted(records, key=lambda record: record["id"])
+    document: object = (
+        ordered if schema_version == LEGACY_SCHEMA_VERSION else {"schema_version": schema_version, "incidents": ordered}
+    )
+    return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
 
 
-def save_knowledge(knowledge: KnowledgeFile, incidents: list[HistoricalIncident]) -> None:
-    """Atomically write ``incidents``, refusing if the file changed since it was loaded."""
+@contextmanager
+def _write_lock(directory: Path) -> Iterator[None]:
+    """Hold an exclusive advisory lock on ``directory`` while a knowledge file is replaced.
 
-    check_incidents(incidents)
-    path = knowledge.path
-    current = _digest(path.read_bytes()) if path.exists() else None
-    if current != knowledge.digest:
-        raise KnowledgeError(f"{path} changed since it was read; reload and retry")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    Two CIRCA processes saving files in one directory are serialized, so the
+    changed-since-read check and the replace happen together. Where directory locks are
+    unavailable (Windows), the changed-since-read check alone protects the file.
+    """
+
+    if sys.platform == "win32":  # pragma: no cover - exercised only on Windows
+        yield
+        return
+    import fcntl
+
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)  # closing the descriptor releases the lock
+
+
+def _write_atomically(path: Path, text: str) -> None:
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(serialize_incidents(incidents))
+            handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
+        if path.exists():
+            # Keep the existing file's permissions rather than mkstemp's private default.
+            os.chmod(temporary, path.stat().st_mode & 0o7777)
         os.replace(temporary, path)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+
+
+def save_knowledge(
+    knowledge: KnowledgeFile, incidents: list[HistoricalIncident], *, schema_version: int | None = None
+) -> None:
+    """Atomically write ``incidents``, refusing if the file changed since it was loaded.
+
+    The file keeps the schema version it was read in unless ``schema_version`` is given;
+    only ``circa knowledge migrate`` passes one.
+    """
+
+    check_incidents(incidents)
+    path = knowledge.path
+    version = knowledge.schema_version if schema_version is None else schema_version
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _write_lock(path.parent):
+        current = _digest(path.read_bytes()) if path.exists() else None
+        if current != knowledge.digest:
+            raise KnowledgeError(f"{path} changed since it was read; reload and retry")
+        _write_atomically(path, serialize_incidents(incidents, version))
+
+
+def _by_id(incident: HistoricalIncident) -> str:
+    return incident.id
+
+
+def migrate_knowledge(knowledge: KnowledgeFile, *, now: datetime | None = None) -> Path:
+    """Rewrite a legacy knowledge file in the current schema, keeping a byte-exact backup.
+
+    The backup is written first and never overwrites an existing file. After the write the
+    file is read back, and its incidents must equal the originals; otherwise the original
+    bytes are restored and ``KnowledgeError`` is raised. Returns the backup path.
+    """
+
+    if knowledge.digest is None:
+        raise KnowledgeError(f"knowledge file not found: {knowledge.path}")
+    if knowledge.schema_version >= KNOWLEDGE_SCHEMA_VERSION:
+        raise KnowledgeError(
+            f"{knowledge.path} already uses knowledge schema version {knowledge.schema_version}; nothing to migrate"
+        )
+    path = knowledge.path
+    original = path.read_bytes()
+    if _digest(original) != knowledge.digest:
+        raise KnowledgeError(f"{path} changed since it was read; reload and retry")
+    stamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%SZ")
+    backup = path.with_name(f"{path.name}.schema{knowledge.schema_version}-{stamp}.bak")
+    try:
+        with backup.open("xb") as handle:  # "x" never overwrites an earlier backup
+            handle.write(original)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except FileExistsError as error:
+        raise KnowledgeError(f"backup {backup} already exists; retry in a moment") from error
+    except OSError as error:
+        raise KnowledgeError(f"could not write backup {backup}: {error.strerror or error}") from error
+    save_knowledge(knowledge, knowledge.incidents, schema_version=KNOWLEDGE_SCHEMA_VERSION)
+    migrated = load_knowledge(path)
+    before = [incident.model_dump(mode="json") for incident in sorted(knowledge.incidents, key=_by_id)]
+    after = [incident.model_dump(mode="json") for incident in sorted(migrated.incidents, key=_by_id)]
+    if migrated.schema_version != KNOWLEDGE_SCHEMA_VERSION or before != after:  # pragma: no cover - defensive
+        _write_atomically(path, original.decode("utf-8"))
+        raise KnowledgeError(f"migration check failed; {path} was restored from {backup}")
+    return backup

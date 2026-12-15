@@ -36,6 +36,20 @@ _SAFEGUARD_WEAKENING = re.compile(
     re.IGNORECASE,
 )
 
+# Commands that destroy data or run downloaded code; a suggestion containing one is never stored.
+_DESTRUCTIVE = re.compile(
+    r"\brm\s+-[a-z]*[rf][a-z]*\b|\bmkfs\b|\bdd\s+if=|\bchmod\s+-R\s+777\b|\bcurl\b[^|\n]*\|\s*(?:ba|z)?sh\b"
+    r"|\bwget\b[^|\n]*\|\s*(?:ba|z)?sh\b|\bdrop\s+(?:table|database)\b|\bgit\s+reset\s+--hard\b|:\(\)\s*\{",
+    re.IGNORECASE,
+)
+
+
+def log_evidence(log: str) -> list[str]:
+    """Up to ``MAX_EVIDENCE_LINES`` distinct, clipped log lines that state a failure (``log`` is redacted)."""
+
+    lines = [_clip(line) for line in _sanitized_lines("\n".join(failure_evidence_lines(log)))]
+    return lines[:MAX_EVIDENCE_LINES]
+
 
 def analyze_log(
     raw_log: str,
@@ -77,9 +91,18 @@ class Investigation(BaseModel):
     matched_incident: HistoricalIncident | None = None
     match_reason: str | None = None
     llm_called: bool = False
+    # The local model that was asked (its Ollama name and tag), recorded whenever one ran.
+    llm_model: str | None = None
     diagnosis: LLMDiagnosis | None = None
     draft: dict[str, Any] | None = None
     notes: list[str] = Field(default_factory=list)
+
+
+def _model_name(provider: DiagnosisProvider) -> str | None:
+    """The provider's model name, redacted like any caller-supplied setting."""
+
+    model = getattr(provider, "model", None)
+    return redact_secrets(model) if isinstance(model, str) else None
 
 
 def _clip(text: str, limit: int = MAX_EVIDENCE_CHARS) -> str:
@@ -133,6 +156,8 @@ def _supported_suggestions(
     """
 
     def problem(text: str) -> str | None:
+        if _DESTRUCTIVE.search(text):
+            return "contains a destructive command"
         if _SAFEGUARD_WEAKENING.search(text):
             return "would weaken a safeguard"
         return None if _grounded(text, supporting_terms) else "is unrelated to the log or matched history"
@@ -223,8 +248,7 @@ def investigate_log(
     incidents = analysis_incidents(team_incidents)
     analysis = _analyze_redacted_log(log, incidents=incidents)
     lines = _sanitized_lines(extract_failure_text(log))
-    evidence = [_clip(line) for line in _sanitized_lines("\n".join(failure_evidence_lines(log)))]
-    evidence = evidence[:MAX_EVIDENCE_LINES]
+    evidence = log_evidence(log)
     if not evidence:
         return Investigation(
             outcome="no_failure_evidence",
@@ -257,9 +281,11 @@ def investigate_log(
     if diagnosis is None:
         # A provider may say why it returned nothing and whether a model actually ran (Ollama does).
         llm_error = getattr(provider, "last_error", None)
+        model_ran = getattr(provider, "model_ran", True)
         return Investigation(
             outcome="deterministic_only",
-            llm_called=getattr(provider, "model_ran", True),
+            llm_called=model_ran,
+            llm_model=_model_name(provider) if model_ran else None,
             notes=[
                 (
                     "Local LLM unavailable or returned an invalid response"
@@ -304,7 +330,14 @@ def investigate_log(
     ]
     if rejections:
         notes += [f"No draft created: {'; '.join(rejections)}.", unknowns]
-        return Investigation(outcome="deterministic_only", llm_called=True, diagnosis=diagnosis, notes=notes, **base)
+        return Investigation(
+            outcome="deterministic_only",
+            llm_called=True,
+            llm_model=_model_name(provider),
+            diagnosis=diagnosis,
+            notes=notes,
+            **base,
+        )
     history_terms = {
         term
         for incident in references
@@ -338,5 +371,11 @@ def investigate_log(
     if fix:
         draft["fix"] = {"description": fix, "validation_status": "unvalidated"}
     return Investigation(
-        outcome="new_diagnosis", llm_called=True, diagnosis=diagnosis, draft=draft, notes=notes, **base
+        outcome="new_diagnosis",
+        llm_called=True,
+        llm_model=_model_name(provider),
+        diagnosis=diagnosis,
+        draft=draft,
+        notes=notes,
+        **base,
     )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -14,6 +15,7 @@ from typer.core import TyperGroup
 
 from .analyzer import analyze_failure
 from .benchmark import BenchmarkMethodResult, load_evaluation_cases, run_retrieval_benchmark
+from .compare import RunComparison, compare_runs
 from .doctor import DEFAULT_KNOWLEDGE, Check, circa_version, run_checks
 from .evaluation import DEFAULT_DATASET, ClassificationMetrics, EvaluationReport, Rate, run_classification_evaluation
 from .github_runs import (
@@ -29,15 +31,21 @@ from .github_runs import (
     parse_run_reference,
 )
 from .hybrid import apply_hybrid_scoring
+from .inputs import InputError, read_log
+from .junit import JUnitReport, junit_failure_log, read_junit
 from .knowledge import load_incidents
 from .knowledge_store import (
+    KNOWLEDGE_SCHEMA_VERSION,
+    LEGACY_SCHEMA_VERSION,
     MANAGED_FIELDS,
     DuplicateIncidentError,
     KnowledgeError,
     KnowledgeFile,
     add_incident,
+    analysis_incidents,
     load_analysis_incidents,
     load_knowledge,
+    migrate_knowledge,
     reject_incident,
     save_knowledge,
     serialize_incidents,
@@ -47,9 +55,11 @@ from .knowledge_store import (
     verify_incident,
 )
 from .llm import OllamaProvider, classify_failure, explain_analysis
+from .log_parser import extract_failure_text
 from .models import AnalysisResult, CIFailure, HistoricalIncident, LLMClassification, SemanticIncidentMatch
-from .pipeline import Investigation, analyze_log, investigate_log
+from .pipeline import Investigation, analyze_log, investigate_log, log_evidence
 from .redaction import RedactionError, redact_secrets
+from .report import Report, render_markdown, report_from_analysis, report_from_investigation
 from .resources import data_path
 from .semantic import OllamaEmbeddingProvider, SemanticIncidentRetriever
 
@@ -222,6 +232,49 @@ def _print_benchmark_method(method: BenchmarkMethodResult, top_k: int) -> None:
     _echo(f"  coverage (all dataset cases): {_format_metric(metrics.evaluation_coverage)}")
 
 
+class ReportFormat(str, Enum):
+    json = "json"
+    markdown = "markdown"
+
+
+ReportOption = Annotated[
+    ReportFormat | None,
+    typer.Option(
+        "--report",
+        help="Print the structured, versioned report (schema 1) as json or markdown instead of the text report.",
+        show_default=False,
+    ),
+]
+
+
+def _print_structured(report: Report, report_format: ReportFormat) -> None:
+    if report_format is ReportFormat.json:
+        _echo_json(report.model_dump_json(indent=2, exclude_none=True))
+    else:
+        _echo(render_markdown(report))
+
+
+def _exclusive_json(json_output: bool, report_format: ReportFormat | None) -> None:
+    if json_output and report_format is not None:
+        raise typer.BadParameter("use either --json or --report, not both", param_hint="'--report'")
+
+
+def _read_log_file(path: Path) -> str:
+    """Read a local CI log, reporting truncation or decoding notes on stderr."""
+
+    try:
+        loaded = read_log(path)
+    except InputError as error:
+        raise _fail(error) from error
+    for note in loaded.notes:
+        _echo(f"Note: {note}", err=True)
+    return loaded.text
+
+
+def _known_incidents(knowledge_incidents: list[HistoricalIncident] | None) -> list[HistoricalIncident]:
+    return knowledge_incidents if knowledge_incidents is not None else load_incidents(data_path("incidents.json"))
+
+
 KnowledgeOption = Annotated[
     Path | None,
     typer.Option(
@@ -319,17 +372,141 @@ def analyze(
 
 @app.command("analyze-log")
 def analyze_log_file(
-    raw_log_file: Annotated[Path, typer.Argument(exists=True, readable=True, help="Path to a raw CI log file.")],
+    raw_log_file: Annotated[Path, typer.Argument(help="Path to a raw CI log file.")],
     json_output: Annotated[bool, typer.Option("--json", help="Print the analysis result as JSON.")] = False,
     knowledge: KnowledgeOption = None,
+    report_format: ReportOption = None,
 ) -> None:
-    """Extract failure evidence from and analyze a local raw CI log."""
+    """Extract failure evidence from and analyze a local raw CI log. Never writes knowledge."""
 
-    result = analyze_log(raw_log_file.read_text(encoding="utf-8"), incidents=_analysis_incidents(knowledge))
+    _exclusive_json(json_output, report_format)
+    log = _read_log_file(raw_log_file)
+    incidents = _analysis_incidents(knowledge)
+    result = analyze_log(log, incidents=incidents)
+    if report_format is not None:
+        redacted = redact_secrets(log)
+        report = report_from_analysis(
+            result,
+            command="analyze-log",
+            source=raw_log_file.name,
+            circa_version=circa_version(),
+            has_failure_evidence=bool(extract_failure_text(redacted)),
+            log_evidence=log_evidence(redacted),
+            incidents=_known_incidents(incidents),
+        )
+        _print_structured(report, report_format)
+        return
     if json_output:
         _echo_json(result.model_dump_json(indent=2))
         return
     _print_report(result)
+
+
+def _print_failed_tests(junit: JUnitReport) -> None:
+    _echo(f"Tests: {junit.tests} total, {junit.failures} failed, {junit.errors} errors, {junit.skipped} skipped")
+    if not junit.failed:
+        _echo("Failed tests: none")
+        return
+    _echo("Failed tests:")
+    for failure in junit.failed:
+        location = f" ({failure.file}{f':{failure.line}' if failure.line else ''})" if failure.file else ""
+        detail = ": ".join(part for part in (failure.type, failure.message) if part)
+        _echo(f"- {failure.kind}: {failure.test_id}{location}{f' - {detail}' if detail else ''}")
+    if junit.truncated:
+        _echo("- (more failed tests were not listed)")
+
+
+@app.command("analyze-junit")
+def analyze_junit_file(
+    junit_file: Annotated[Path, typer.Argument(help="Path to a JUnit XML test report.")],
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print the structured report as JSON (same as --report json).")
+    ] = False,
+    knowledge: KnowledgeOption = None,
+    report_format: ReportOption = None,
+) -> None:
+    """Analyze the failed tests of a JUnit XML report. Never writes knowledge."""
+
+    _exclusive_json(json_output, report_format)
+    try:
+        junit = read_junit(junit_file)
+    except InputError as error:
+        raise _fail(error) from error
+    log = junit_failure_log(junit)
+    incidents = _analysis_incidents(knowledge)
+    result = analyze_log(log, incidents=incidents)
+    notes = [] if junit.failed else ["The report has no failed or errored tests."]
+    report = report_from_analysis(
+        result,
+        command="analyze-junit",
+        source=junit_file.name,
+        circa_version=circa_version(),
+        has_failure_evidence=bool(junit.failed),
+        log_evidence=log_evidence(log),
+        incidents=_known_incidents(incidents),
+        junit=junit,
+        notes=notes,
+    )
+    if json_output or report_format is not None:
+        _print_structured(report, report_format or ReportFormat.json)
+        return
+    _print_failed_tests(junit)
+    _echo()
+    _print_report(result)
+    for note in notes:
+        _echo(f"Note: {note}", err=True)
+
+
+def _print_comparison(comparison: RunComparison) -> None:
+    analysis = comparison.failed_analysis
+    _echo("CIRCA Run Comparison")
+    _echo(f"Failed run: {comparison.failed_source}")
+    _echo(f"Passing run: {comparison.passing_source}")
+    _echo(f"Failed run category (deterministic): {analysis.category} ({analysis.confidence:.2f})")
+    _echo(f"Failed run root cause: {analysis.root_cause}")
+    _echo("Correlations (observed differences, not confirmed causes):")
+    for statement in comparison.correlations or ["None found."]:
+        _echo(f"- {statement}")
+    if comparison.version_differences:
+        _echo("Version and environment differences (failed run vs. passing run):")
+        for item in comparison.version_differences:
+            _echo(f"- {item.kind} {item.name}: {item.failed_run or 'absent'} vs. {item.passing_run or 'absent'}")
+    if comparison.failing_tests:
+        _echo("Failing tests (state in the passing run):")
+        for test in comparison.failing_tests:
+            _echo(f"- {test.test_id}: {test.in_passing_run.replace('_', ' ')}")
+    if comparison.new_failure_lines:
+        _echo("Failure lines only in the failed run:")
+        for line in comparison.new_failure_lines:
+            _echo(f"- {line}")
+    for note in comparison.notes:
+        _echo(f"Note: {note}", err=True)
+
+
+@app.command()
+def compare(
+    failed: Annotated[Path, typer.Argument(help="Log or JUnit XML report of the failed run.")],
+    passing: Annotated[Path, typer.Argument(help="Log or JUnit XML report of an earlier passing run.")],
+    json_output: Annotated[bool, typer.Option("--json", help="Print the comparison as JSON.")] = False,
+) -> None:
+    """Compare a failed run with a passing one: new failure lines, failing tests, and version changes.
+
+    Differences are reported as correlations, never as confirmed root causes. Never writes knowledge.
+    """
+
+    try:
+        comparison = compare_runs(
+            _read_log_file(failed),
+            _read_log_file(passing),
+            failed_source=failed.name,
+            passing_source=passing.name,
+        )
+    except InputError as error:
+        raise _fail(error) from error
+    if json_output:
+        _echo_json(comparison.model_dump_json(indent=2))
+        return
+    _print_comparison(comparison)
 
 
 def _print_incident(incident: HistoricalIncident) -> None:
@@ -490,10 +667,7 @@ def _read_log_source(log_source: str, repository: str | None) -> tuple[str, str]
     path = Path(log_source)
     if not path.is_file():
         raise typer.BadParameter(f"File '{log_source}' does not exist or is not a file.", param_hint="'LOG_SOURCE'")
-    try:
-        return path.read_text(encoding="utf-8"), path.name
-    except (OSError, UnicodeDecodeError) as error:
-        raise _fail(error) from error
+    return _read_log_file(path), path.name
 
 
 @app.command("investigate-log")
@@ -524,9 +698,11 @@ def investigate_log_file(
         typer.Option("--repo", help="OWNER/REPO for a numeric run ID, or to choose a failed run.", show_default=False),
     ] = None,
     limit: _RunLimit = 10,
+    report_format: ReportOption = None,
 ) -> None:
     """Investigate a CI log or GitHub Actions run: verified history first, then the optional local LLM, then a draft."""
 
+    _exclusive_json(json_output, report_format)
     if log_source is not None and is_repository_url(log_source) and not Path(log_source).is_file():
         try:
             if repository is not None and parse_repository(log_source).lower() != parse_repository(repository).lower():
@@ -558,7 +734,16 @@ def investigate_log_file(
     investigation = investigate_log(
         raw_log, team, OllamaProvider(timeout=60.0), source_name=source_name, synthetic=synthetic
     )
-    if json_output:
+    if report_format is not None:
+        report = report_from_investigation(
+            investigation,
+            command="investigate-log",
+            source=source_name,
+            circa_version=circa_version(),
+            incidents=[*analysis_incidents(team), *team],
+        )
+        _print_structured(report, report_format)
+    elif json_output:
         _echo_json(investigation.model_dump_json(indent=2, exclude_none=True))
     else:
         _print_investigation(investigation)
@@ -730,9 +915,12 @@ def _print_evaluation(report: EvaluationReport) -> None:
         _echo()
         _print_evaluation_group(titles.get(name, name), metrics)
     _echo()
-    _echo("Per category (all confirmed labels): support, precision, recall")
+    _echo("Per category (all confirmed labels): support, precision, recall, false positives, false negatives")
     for row in report.groups["all_confirmed"].per_category:
-        _echo(f"  {row.category}: {row.support}, {_format_metric(row.precision)}, {_format_metric(row.recall)}")
+        _echo(
+            f"  {row.category}: {row.support}, {_format_metric(row.precision)}, {_format_metric(row.recall)}, "
+            f"FP {row.false_positives}, FN {row.false_negatives}"
+        )
     _echo()
     _echo("Misclassifications, all cases (expected -> predicted):")
     if not report.errors:
@@ -803,7 +991,7 @@ def _confirm_and_save(
     """Show the exact record, require confirmation, then write atomically."""
 
     _echo(f"{action} incident '{incident.id}' ({incident.status}) in {knowledge.path}:")
-    _echo(serialize_incidents([incident]).strip())
+    _echo(serialize_incidents([incident], LEGACY_SCHEMA_VERSION).strip())
     if not yes and not typer.confirm("Write this change?", default=False):
         _echo("Aborted; nothing was written.", err=True)
         raise typer.Exit(1)
@@ -982,4 +1170,36 @@ def knowledge_validate(
         status: sum(item.status == status for item in current.incidents)
         for status in ("pending_review", "verified", "superseded", "rejected")
     }
-    _echo(f"{knowledge_json}: valid; " + ", ".join(f"{count} {status}" for status, count in counts.items()))
+    _echo(
+        f"{knowledge_json}: valid; schema version {current.schema_version}; "
+        + ", ".join(f"{count} {status}" for status, count in counts.items())
+    )
+    if current.schema_version < KNOWLEDGE_SCHEMA_VERSION:
+        _echo(f"Note: legacy format; upgrade it with: circa knowledge migrate --knowledge {knowledge_json}", err=True)
+
+
+@knowledge_app.command("migrate")
+def knowledge_migrate(knowledge: KnowledgeFileOption, yes: YesOption = False) -> None:
+    """Upgrade a legacy knowledge file to the current schema, keeping a byte-exact backup."""
+
+    try:
+        current = load_knowledge(knowledge)
+    except KnowledgeError as error:
+        raise _fail(error) from error
+    if current.schema_version >= KNOWLEDGE_SCHEMA_VERSION:
+        _echo(f"{knowledge} already uses knowledge schema version {current.schema_version}; nothing to migrate.")
+        return
+    _echo(
+        f"Migrate {knowledge} from knowledge schema version {current.schema_version} to {KNOWLEDGE_SCHEMA_VERSION}: "
+        f"{len(current.incidents)} incident(s), content unchanged. A backup of the original is written first."
+    )
+    _echo("Note: CIRCA 0.x cannot read the migrated file.", err=True)
+    if not yes and not typer.confirm("Migrate this file?", default=False):
+        _echo("Aborted; nothing was written.", err=True)
+        raise typer.Exit(1)
+    try:
+        backup = migrate_knowledge(current)
+    except (KnowledgeError, OSError) as error:
+        raise _fail(error) from error
+    _echo(f"Backup: {backup}")
+    _echo(f"Wrote {knowledge} (knowledge schema version {KNOWLEDGE_SCHEMA_VERSION})")

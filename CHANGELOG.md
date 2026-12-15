@@ -1,8 +1,79 @@
 # Changelog
 
 All notable changes to CIRCA are listed here. Versions follow
-[Semantic Versioning](https://semver.org); while CIRCA is below 1.0, a minor
-version may change behavior.
+[Semantic Versioning](https://semver.org). From 1.0.0, the compatibility
+guarantees in [docs/KNOWLEDGE_FILE.md](docs/KNOWLEDGE_FILE.md#5-compatibility-guarantees-1x)
+apply to every 1.x release.
+
+## 1.0.0 — 2026-12-13
+
+The first stable release. Analysis results for logs are unchanged from 0.3.0
+(`circa evaluate` and `circa benchmark` give the same numbers).
+
+### Added
+
+- `circa analyze-junit REPORT.xml`: deterministic analysis of the failed and
+  errored tests in a JUnit XML report (pytest, Maven Surefire, Gradle, and
+  others), with test IDs, error types, messages, locations, and bounded stack
+  traces. Reports with a `DOCTYPE` or entity declaration are refused, so XML
+  entity expansion and external entities cannot occur; reports over 20 MiB are
+  not read.
+- `circa compare FAILED PASSING`: compares a failed run with a passing one (logs
+  or JUnit reports) and lists failure lines only in the failed run, failing
+  tests and their state in the passing run, and changed dependency, tool, and
+  runner versions. Differences are reported as correlations, never as root
+  causes.
+- `--report json|markdown` on `analyze-log`, `analyze-junit`, and
+  `investigate-log`: a structured report (schema version 1) with consistent
+  fields for status, deterministic classification, log evidence, analysis
+  reasoning, historical matches, recommended actions (each marked with its
+  source and whether it is a validated fix), and a separate `ai_hypothesis`
+  marked `verified: false` with the model name.
+- Knowledge file schema versioning: new files are
+  `{"schema_version": 1, "incidents": [...]}`. `circa knowledge migrate`
+  upgrades a legacy file after confirmation, with a byte-exact backup and a
+  read-back check. `knowledge validate` and `doctor` show the schema version.
+- `circa evaluate` reports false positives and false negatives per category.
+- `investigate-log --json` records `llm_model`, the local model that ran.
+
+### Changed
+
+- Knowledge file writes take an exclusive directory lock on Linux and macOS, so
+  concurrent CIRCA writers are serialized, and keep the file's existing
+  permissions (0.x rewrote the file as owner-only).
+- Local log files are read more robustly: bytes that are not UTF-8 are replaced
+  with a note instead of failing, binary files are refused with a clear error,
+  and logs over 50 MiB are analyzed from their last 50 MiB.
+- An AI-suggested fix or validation step containing a destructive command
+  (`rm -rf`, `mkfs`, `dd if=`, `curl … | sh`, `DROP TABLE`, `git reset --hard`)
+  is dropped from drafts and named in a note.
+- A missing or unreadable local input is a clean error (exit status 1) for
+  every command, without a traceback.
+- Documentation is reorganized: a shorter README, plus `docs/USER_GUIDE.md`,
+  `docs/ARCHITECTURE.md`, `docs/KNOWLEDGE_FILE.md`, `docs/EVALUATION.md`, and
+  `docs/RELEASE_PROCESS.md`.
+
+### Fixed
+
+- The test suite no longer depends on the developer's shell: `CIRCA_LLM_MODEL`
+  or a running Ollama server made two tests fail and made others call the
+  real model.
+
+### Upgrading from 0.3.x
+
+- **Install:** `python -m pip install --upgrade circa-ci`. Commands, options,
+  and `--json` output from 0.3.0 keep working; new fields may appear in JSON.
+- **Knowledge files need no action.** 1.0.0 reads 0.x files (a bare JSON list)
+  and keeps writing them in that format, so 0.x can still read them. When every
+  user of the file runs 1.x, migrate it in its own pull request:
+  `circa knowledge migrate --knowledge team/incidents.json`. 0.x cannot read a
+  migrated file; restore the `.bak` backup to go back.
+- **New files** created by `circa init` or by a first draft use schema
+  version 1, which 0.x cannot read.
+- **Invalid UTF-8 logs** that 0.x rejected are now analyzed with the bytes
+  replaced; check stderr for the note if you rely on the old error.
+- **Scripts** should use `--report json` for the new stable report, or keep
+  using `--json`; human-readable text may be reworded within 1.x.
 
 ## 0.3.0 — 2026-11-03
 
